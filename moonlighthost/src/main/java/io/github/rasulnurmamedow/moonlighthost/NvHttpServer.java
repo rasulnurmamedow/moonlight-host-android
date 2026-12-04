@@ -13,11 +13,9 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.security.Signature;
-import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.util.HashMap;
 import java.util.Map;
@@ -27,12 +25,6 @@ import java.util.concurrent.TimeUnit;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
-import javax.net.ssl.KeyManagerFactory;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLServerSocket;
-import javax.net.ssl.SSLSocket;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 
 /**
  * GameStream "nvhttp" endpoints (what Moonlight talks to before streaming):
@@ -66,7 +58,8 @@ final class NvHttpServer {
     private volatile LaunchHandler launchHandler;
     private volatile boolean running;
     private ServerSocket httpSocket;
-    private SSLServerSocket httpsSocket;
+    private ServerSocket httpsSocket;
+    private GameStreamTls tls;
     private final Map<String, PairSession> pairSessions = new ConcurrentHashMap<>();
     private final SecureRandom random = new SecureRandom();
 
@@ -98,18 +91,12 @@ final class NvHttpServer {
         httpSocket.setReuseAddress(true);
         httpSocket.bind(new java.net.InetSocketAddress(PORT_HTTP));
 
-        KeyStore ks = KeyStore.getInstance("PKCS12");
-        ks.load(null, null);
-        char[] pw = "moonlighthost".toCharArray();
-        ks.setKeyEntry("host", identity.privateKey, pw, new Certificate[]{identity.certificate});
-        KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-        kmf.init(ks, pw);
-        SSLContext ssl = SSLContext.getInstance("TLS");
-        ssl.init(kmf.getKeyManagers(), new TrustManager[]{new AcceptAllClients()}, random);
-        httpsSocket = (SSLServerSocket) ssl.getServerSocketFactory().createServerSocket();
+        // TLS through Bouncy Castle: the platform's BoringSSL refuses the client certificates of
+        // Moonlight iOS, Switch and embedded (see GameStreamTls)
+        tls = new GameStreamTls(identity, random);
+        httpsSocket = new ServerSocket();
         httpsSocket.setReuseAddress(true);
         httpsSocket.bind(new java.net.InetSocketAddress(PORT_HTTPS));
-        httpsSocket.setWantClientAuth(true);
 
         new Thread(() -> acceptLoop(httpSocket, false), "Moonlight-http").start();
         new Thread(() -> acceptLoop(httpsSocket, true), "Moonlight-https").start();
@@ -134,18 +121,19 @@ final class NvHttpServer {
     }
 
     private void handle(Socket s, boolean https) {
+        GameStreamTls.Connection conn = null;
         try {
             s.setSoTimeout(15000);
             X509Certificate clientCert = null;
+            InputStream raw = s.getInputStream();
+            OutputStream out = s.getOutputStream();
             if (https) {
-                SSLSocket ssl = (SSLSocket) s;
-                ssl.startHandshake();
-                try {
-                    Certificate[] peer = ssl.getSession().getPeerCertificates();
-                    if (peer.length > 0) clientCert = (X509Certificate) peer[0];
-                } catch (javax.net.ssl.SSLPeerUnverifiedException ignored) {}
+                conn = tls.accept(s);
+                clientCert = conn.clientCert;
+                raw = conn.in;
+                out = conn.out;
             }
-            InputStream in = new BufferedInputStream(s.getInputStream());
+            InputStream in = new BufferedInputStream(raw);
             String requestLine = readLine(in);
             if (requestLine == null) return;
             String line;
@@ -164,14 +152,14 @@ final class NvHttpServer {
             }
             Log.d(TAG, (https ? "HTTPS " : "HTTP ") + path + " " + args.keySet());
             Response r = route(path, args, https, clientCert, s.getLocalAddress());
-            OutputStream out = s.getOutputStream();
             out.write(("HTTP/1.1 " + r.code + " OK\r\nContent-Type: " + r.type + "\r\nContent-Length: "
                     + r.body.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
             out.write(r.body);
             out.flush();
         } catch (Exception e) {
-            Log.w(TAG, "request failed: " + e);
+            Log.w(TAG, "request failed: " + e, e instanceof org.bouncycastle.tls.TlsFatalAlert ? e : null);
         } finally {
+            if (conn != null) conn.close();
             try { s.close(); } catch (IOException ignored) {}
         }
     }
@@ -391,10 +379,4 @@ final class NvHttpServer {
         return b.toString("US-ASCII");
     }
 
-    /** Client certs are checked against the paired list after the handshake. */
-    private static final class AcceptAllClients implements X509TrustManager {
-        @Override public void checkClientTrusted(X509Certificate[] chain, String authType) {}
-        @Override public void checkServerTrusted(X509Certificate[] chain, String authType) {}
-        @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-    }
 }

@@ -113,6 +113,7 @@ Requirements:
 ## Status
 
 - Tested on a POCO F3 (Snapdragon 870), Android 16, with Moonlight 6.2 on Windows: 1080p60 HEVC, audio, keyboard, mouse, gamepads with rumble, and resolution switching from the client.
+- Tested on a Retroid Pocket G2 (Snapdragon G2 Gen 2), Android 15, with Moonlight on iPhone: pairing, applist and launch over HTTPS (the client certificate Moonlight for iOS, Switch and Linux makes has only keyCertSign + cRLSign key usage; the HTTPS port accepts it through Bouncy Castle TLS), HEVC video, audio and a gamepad.
 - Other encoders (MediaTek, Exynos, Tensor) are untested. Reports and fixes are welcome.
 - Not supported yet: AV1, HDR, multiple apps per host, more than one simultaneous client.
 

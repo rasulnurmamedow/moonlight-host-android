@@ -36,4 +36,6 @@ android {
 dependencies {
     // Self-signed host certificate for GameStream pairing.
     implementation 'org.bouncycastle:bcprov-jdk15on:1.68'
+    // TLS for the HTTPS port: Android's BoringSSL rejects the CA-style client certificates of Moonlight iOS, Switch and embedded
+    implementation 'org.bouncycastle:bctls-jdk15on:1.68'
 }
